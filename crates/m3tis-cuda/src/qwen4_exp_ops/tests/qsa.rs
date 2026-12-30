@@ -613,6 +613,45 @@ fn radix_select_matches_sorts_one_to_eight_rows() {
 }
 
 #[test]
+fn prefill_scores_match_per_block_kernel_bitwise() {
+    let Ok(ctx) = CudaContext::new(0) else { return };
+    let s = ctx.stream().unwrap();
+    let op = Qwen4ExpOps::load_for_dim(&ctx, 2048).unwrap();
+    // Include incomplete blocks, tile tails, tied scores and IDs beyond 16 bits.
+    for (rows, end) in [
+        (16usize, 2055usize), (18, 4096), (63, 32775), (64, 16389),
+        (128, 131072), (192, 262143), (256, 32771), (64, 393216),
+    ] {
+        let stride = end / 4;
+        let mut q: Vec<_> = (0..rows * 512).map(half_data).collect();
+        q[512..1024].fill(0);
+        let queries = upload(&ctx, &s, &q);
+        let keys = upload(&ctx, &s, &(0..stride * 128).map(|i| half_data(i + 7)).collect::<Vec<_>>());
+        let pos = end - rows;
+        let control = upload(&ctx, &s, &[pos as i32]);
+        let scores = ctx.alloc_device(rows * stride * 4).unwrap();
+        let ids = ctx.alloc_device(rows * 512 * 4).unwrap();
+        let run = |ctrl, poison| {
+            s.memset_d32_async(scores.ptr(), 0x7fc0_0000, rows * stride).unwrap();
+            s.memset_d32_async(ids.ptr(), poison, rows * 512).unwrap();
+            op.index_select_ctrl(&s, queries.ptr(), keys.ptr(), scores.ptr(), ids.ptr(),
+                                 pos, rows, ctrl).unwrap();
+            (read::<u32>(&s, &scores), read::<i32>(&s, &ids))
+        };
+        // A device position forces the original score kernel for these widths.
+        let (want, want_ids) = run(control.ptr(), 0xaaaa_aaaa);
+        let (got, got_ids) = run(0, 0x5555_5555);
+        assert!(got == want, "score mismatch: rows={rows}, end={end}");
+        assert!(got_ids == want_ids, "ID mismatch: rows={rows}, end={end}");
+        for (r, row) in got.chunks_exact(stride).enumerate() {
+            let visible = (pos + r + 1) / 4;
+            assert!(row[..visible].iter().all(|&v| f32::from_bits(v).is_finite()));
+            assert!(row[visible..].iter().all(|&v| v == 0x7fc0_0000));
+        }
+    }
+}
+
+#[test]
 fn streaming_is_limited_to_supported_graphs() {
     for rows in 1..=8 {
         for blocks in [8193, 16384, 32768, 65536, 98304] {

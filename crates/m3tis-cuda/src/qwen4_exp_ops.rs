@@ -92,6 +92,7 @@ pub struct Qwen4ExpOps {
     index_pool_batched: CudaFunction,
     index_pool_rows_tab: CudaFunction,
     index_scores: CudaFunction,
+    index_scores_prefill: CudaFunction,
     index_scores_live: CudaFunction,
     index_stream: CudaFunction,
     index_select: CudaFunction,
@@ -234,6 +235,7 @@ impl Qwen4ExpOps {
             index_pool_batched: m.function("q4_index_pool_batched")?,
             index_pool_rows_tab: m.function("q4_index_pool_rows_tab")?,
             index_scores: m.function("q4_index_scores")?,
+            index_scores_prefill: m.function("q4_index_scores_prefill")?,
             index_scores_live: m.function("q4_index_scores_live")?,
             index_stream: m.function("q4_index_stream")?,
             index_select: m.function("q4_index_select")?,
@@ -607,14 +609,16 @@ impl Qwen4ExpOps {
         ];
         if blocks > 0 {
             let grid = blocks.div_ceil(8) as u32;
-            let (score, grid) = if streaming {
-                (&self.index_scores_live, grid.min(512))
+            let (score, grid_x, grid_y) = if streaming {
+                (&self.index_scores_live, grid.min(512), rows)
+            } else if control == 0 && rows >= 16 && rows.is_multiple_of(2) {
+                (&self.index_scores_prefill, blocks.div_ceil(32) as u32, rows / 2)
             } else {
-                (&self.index_scores, grid)
+                (&self.index_scores, grid, rows)
             };
             unsafe {
                 score.launch(
-                    (grid, rows as u32, 1),
+                    (grid_x, grid_y as u32, 1),
                     (32, 8, 1),
                     0,
                     stream,
