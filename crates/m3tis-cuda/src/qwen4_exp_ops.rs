@@ -21,8 +21,8 @@ pub fn one_row_radix() -> bool {
     *ON.get_or_init(|| std::env::var("M3TIS_QWEN4_INDEX_RADIX").map_or(true, |v| v != "0"))
 }
 
-/// Two- to eight-row selects (MTP and DFlash2 verify) run the same radix select, one block per row
-/// (`M3TIS_QWEN4_INDEX_RADIX_ROWS=0`: the sorts).
+/// Enable radix selection for MTP/DFlash2 verification and long prefill tiles
+/// (`M3TIS_QWEN4_INDEX_RADIX_ROWS=0` restores the sorts).
 pub fn multi_row_radix() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("M3TIS_QWEN4_INDEX_RADIX_ROWS").map_or(true, |v| v != "0"))
@@ -32,6 +32,11 @@ pub fn multi_row_radix() -> bool {
 // A single graph per width covers every live position up to the captured stride.
 fn stream_index(blocks: usize, rows: usize, control: CuDevicePtr, radix: bool) -> bool {
     radix && control != 0 && (1..=8).contains(&rows) && (8193..=98_304).contains(&blocks)
+}
+
+// Eager prefill replaces the chunked sort above 4096 blocks, but never uses live scoring.
+fn stream_prefill_index(blocks: usize, rows: usize, control: CuDevicePtr, radix: bool) -> bool {
+    radix && control == 0 && (16..=256).contains(&rows) && (4097..=98_304).contains(&blocks)
 }
 
 pub struct Qwen4ExpOps {
@@ -554,7 +559,7 @@ impl Qwen4ExpOps {
         rows: usize,
         control: CuDevicePtr,
     ) -> Result<()> {
-        let radix = if rows == 1 { one_row_radix() } else { rows <= 8 && multi_row_radix() };
+        let radix = if rows == 1 { one_row_radix() } else { multi_row_radix() };
         self.index_select_with(stream, queries, pooled, scores, ids, position, rows, control, radix)
     }
 
@@ -611,12 +616,13 @@ impl Qwen4ExpOps {
             (&raw mut stride).cast(),
             (&raw mut control).cast(),
         ];
+        let small_radix = radix && rows <= 8;
         let (kernel, threads) = match blocks {
-            _ if streaming => (&self.index_stream, 1024),
-            513..=1024 if radix => (&self.one_row_index[0], 512),
-            1025..=2048 if radix => (&self.one_row_index[1], 512),
-            2049..=4096 if radix => (&self.one_row_index[2], 1024),
-            4097..=8192 if radix => (&self.one_row_index[3], 1024),
+            _ if streaming || stream_prefill_index(blocks, rows, control, radix) => (&self.index_stream, 1024),
+            513..=1024 if small_radix => (&self.one_row_index[0], 512),
+            1025..=2048 if small_radix => (&self.one_row_index[1], 512),
+            2049..=4096 if small_radix => (&self.one_row_index[2], 1024),
+            4097..=8192 if small_radix => (&self.one_row_index[3], 1024),
             513..=1024 => (&self.compact_index[0], 256),
             1025..=2048 => (&self.compact_index[1], 256),
             2049..=4096 => (&self.compact_index[2], 256),

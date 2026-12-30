@@ -463,14 +463,14 @@ fn index_select_preserves_stable_ties_at_dispatch_boundaries() {
     let ops = Qwen4ExpOps::load(&ctx).unwrap();
     // Rows straddle a four-token block boundary. Even rows tie every key, odd rows rank
     // recurring positive scores, including a large cutoff tie. Two and eight rows take the
-    // radix selects; twelve rows still take the compact and chunked sorts (prefill tiles).
-    for rows in [2usize, 8, 12] {
+    // radix selects; twelve rows take the sorts, and 64 rows exercise eager prefill.
+    for rows in [2usize, 8, 12, 64] {
         let mut queries = vec![0u16; rows * 512];
         for r in (1..rows).step_by(2) {
             queries[r * 512] = 0x3c00;
         }
         let queries = upload(&ctx, &stream, &queries);
-        for capacity in [512, 513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 65_536] {
+        for capacity in [512, 513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 65_536, 98_304] {
             let score_rank = |block: usize| (block * 11) % 31 + 32 * usize::from(block >= 65_000);
             let mut keys = vec![0u16; capacity * 128];
             for block in 0..capacity {
@@ -497,6 +497,44 @@ fn index_select_preserves_stable_ties_at_dispatch_boundaries() {
                     "rows {rows}, capacity {capacity}, row {r}");
             }
         }
+    }
+}
+
+#[test]
+fn streaming_is_limited_to_supported_prefill_tiles() {
+    for rows in [16, 63, 64, 128, 256] {
+        for blocks in [4097, 8192, 8193, 32768, 98304] {
+            assert!(stream_prefill_index(blocks, rows, 0, true));
+            assert!(!stream_prefill_index(blocks, rows, 1, true));
+            assert!(!stream_prefill_index(blocks, rows, 0, false));
+        }
+        assert!(!stream_prefill_index(4096, rows, 0, true));
+        assert!(!stream_prefill_index(98305, rows, 0, true));
+    }
+    for rows in [0, 8, 9, 15, 257] {
+        assert!(!stream_prefill_index(98304, rows, 0, true));
+    }
+}
+
+#[test]
+fn prefill_radix_matches_chunked_sort() {
+    let Ok(ctx) = CudaContext::new(0) else { return };
+    let s = ctx.stream().unwrap();
+    let op = Qwen4ExpOps::load_for_dim(&ctx, 2048).unwrap();
+    for (rows, end) in [(16, 16389), (63, 32775), (128, 131072), (256, 32771), (64, 393216)] {
+        let stride = end / 4;
+        let q = upload(&ctx, &s, &(0..rows * 512).map(half_data).collect::<Vec<_>>());
+        let k = upload(&ctx, &s, &(0..stride * 128).map(|i| half_data(i + 7)).collect::<Vec<_>>());
+        let scores = ctx.alloc_device(rows * stride * 4).unwrap();
+        let ids = ctx.alloc_device(rows * 512 * 4).unwrap();
+        let select = |radix, poison| {
+            s.memset_d32_async(scores.ptr(), 0x7fc0_0000, rows * stride).unwrap();
+            s.memset_d32_async(ids.ptr(), poison, rows * 512).unwrap();
+            op.index_select_with(&s, q.ptr(), k.ptr(), scores.ptr(), ids.ptr(),
+                                 end - rows, rows, 0, radix).unwrap();
+            read::<i32>(&s, &ids)
+        };
+        assert!(select(true, 0xaaaa_aaaa) == select(false, 0x5555_5555), "rows={rows}, end={end}");
     }
 }
 
