@@ -702,6 +702,45 @@ extern "C" __global__ void q4_index_scores(const half* q, const half* pooled, fl
     if (block < (pos + row + 1) / 4) q4_score_block(q, pooled, scores, row, block, stride);
 }
 
+// One warp scores four keys against two rows (four heads each). Keep the
+// lane-local FMA order and the same reduction tree as q4_score_block.
+extern "C" __global__ void q4_index_scores_prefill(const half* q, const half* pooled, float* scores,
+                                                   int pos, int stride, const int*) {
+    const int lane = threadIdx.x, row = blockIdx.y * 2;
+    const int first = (blockIdx.x * 8 + threadIdx.y) * 4;
+    if (first >= (pos + row + 2) / 4) return;
+    if (first + 4 > (pos + row + 1) / 4) {
+        // A partial tile can end at a different key for each row.
+        for (int r = row; r < row + 2; ++r)
+            for (int b = first; b < first + 4 && b < (pos + r + 1) / 4; ++b)
+                q4_score_block(q, pooled, scores, r, b, stride);
+        return;
+    }
+
+    float sums[32] = {};
+    #pragma unroll
+    for (int d = 0; d < 128; d += 32) {
+        float keys[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j)
+            keys[j] = float(pooled[size_t(first + j) * 128 + d + lane]);
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            float v = float(q[(row * 4 + i) * 128 + d + lane]);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) sums[i * 4 + j] = fmaf(v, keys[j], sums[i * 4 + j]);
+        }
+    }
+    q4_reduce_outputs<32>(sums, lane);
+    // Lanes are ordered [row, head, key]. Head zero sums the four rectified dots.
+    const float value = fmaxf(sums[0], 0.f);
+    float score = value;
+    #pragma unroll
+    for (int h = 1; h < 4; ++h) score += __shfl_down_sync(0xffffffff, value, h * 4);
+    if (lane % 16 < 4)
+        scores[size_t(row + lane / 16) * stride + first + lane % 4] = score * rsqrtf(128.f);
+}
+
 // A bounded grid keeps short replays cheap without changing a warp's dot product.
 extern "C" __global__ void q4_index_scores_live(const half* q, const half* pooled, float* scores,
                                                 int, int stride, const int* position) {
