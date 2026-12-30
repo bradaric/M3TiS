@@ -975,8 +975,8 @@ __device__ void select_radix_stream(const float* scores, int* ids, int visible) 
 }
 
 extern "C" __global__ void __launch_bounds__(1024) q4_index_stream(
-    const float* scores, int* ids, int, int stride, const int* position) {
-    const int row = blockIdx.x, pos = *position + row;
+    const float* scores, int* ids, int base, int stride, const int* position) {
+    const int row = blockIdx.x, pos = (position ? *position : base) + row;
     const int visible = (pos + 1) / 4;
     scores += size_t(row) * stride;
     ids += row * 512;
