@@ -2,10 +2,20 @@
 
 **Enhanced fork by [bradaric](https://github.com/bradaric).** This branch modifies
 [CanadaApollo6/M3TiS](https://github.com/CanadaApollo6/M3TiS) for long-context
-Qwen4 inference. Use `enhanced` for both changes below, or [main](https://github.com/bradaric/M3TiS/tree/main)
+Qwen4 inference. Use `enhanced` for the changes below, or [main](https://github.com/bradaric/M3TiS/tree/main)
 for the unmodified upstream baseline.
 
-- **Faster sparse selection.** During CUDA graph replay, the indexer scores only live
+- **Faster cold prefill.** The indexer [reuses pooled keys across query rows](https://github.com/bradaric/M3TiS/commit/3b21478ef4824a01797572f4198eda7bd631be2a)
+  and [uses streaming radix selection on long tiles](https://github.com/bradaric/M3TiS/commit/db7c5683038a9eb59034a0adfc08da32455455a7).
+  On Qwen4-35B-A3B with Q4 KV, sparse attention can also reuse expanded keys and
+  values across tiles. The temporary GPU buffer costs 2 KiB per token through
+  the end of the batch, shared across layers. If there's insufficient headroom
+  or allocation runs out of memory, attention uses the existing tiered path.
+  [Upstream PR #5](https://github.com/CanadaApollo6/M3TiS/pull/5)
+- **Faster RAM prefix hits.** The engine restores the cached snapshot without
+  duplicating its KV and index buffers in host RAM. The cache format is unchanged.
+  [Upstream PR #4](https://github.com/CanadaApollo6/M3TiS/pull/4)
+- **Faster decode.** During CUDA graph replay, the indexer scores only live
   blocks and selects the same top 512 blocks without repeatedly sorting chunks. It runs
   automatically on supported graphs. [Implementation and tests (upstream PR #2)](https://github.com/CanadaApollo6/M3TiS/pull/2)
 - **Optional 384K context for Qwen4-35B-A3B.** Set `--max-ctx 393216` for the
@@ -26,7 +36,40 @@ cargo build --release --locked -p m3tis-cli
 ./target/release/m3tis serve qwen4-35b-a3b --no-lora --kv-tier q4 --max-ctx 393216
 ```
 
-## Warm decode on one RTX 3090 (24 GiB)
+## Qwen4 benchmarks on one RTX 3090 (24 GiB)
+
+Both benchmarks used `CanadaApollo6/Qwen4-35B-A3B-M3TiS-v2` (EXL3) and
+`dari-ai/Qwen4-35B-A3B-DFlash2-Agent` with Q4 KV, the exact preset, low reasoning,
+temperature 0 and no LoRA, not the catalog bundle above.
+
+### Cold prefill and RAM restore
+
+At 368K, cold prefill took **185 seconds instead of 372**. Restoring the same
+prompt from RAM took **422 ms instead of 2,213 ms**. Peak process RAM fell from
+10.29 to 6.82 GiB, while sampled peak GPU memory rose from 20,856 to 21,576 MiB.
+
+| Input tokens | Cold prefill before -> after (s) | Time saved | Full RAM hit before -> after (ms) |
+| ---: | ---: | ---: | ---: |
+| 16K | 6.570 -> 5.627 | 14.4% | 136 -> 46 |
+| 64K | 31.929 -> 24.699 | 22.6% | 350 -> 97 |
+| 128K | 77.005 -> 52.882 | 31.3% | 739 -> 165 |
+| 240K | 186.259 -> 109.706 | 41.1% | 1,324 -> 296 |
+| 368K | 372.417 -> 185.333 | 50.2% | 2,213 -> 422 |
+
+These are single runs against earlier measurements of `enhanced` at `1eef49d`,
+which already included streaming decode and the 384K option. At each size,
+both builds returned identical responses on the cold request and repeat,
+recalled three markers in order and generated 60 correct assertions. This is
+a synthetic coding workload, not a general quality evaluation.
+
+To reproduce, use the prompts in PR #2 through 240K and PR #3 for 368K.
+Start a fresh server for each size with `--max-ctx 393216 --prefill-batch 8192`,
+`--no-weight-cache --prefix-cache-slots 1 --no-prefix-cache-dir` and `--no-thinking`.
+Send the same request twice with `seed=42` and `max_tokens=2048` both times.
+Read `last.prefill_secs` from `/stats` with zero cached tokens, then with the
+full prompt cached. These times exclude generation.
+
+### Warm decode
 
 At 240K input tokens, streaming raised median throughput from **167.82 to 270.28 tokens/s**.
 To isolate the selector, these tests compare [upstream `ad02b59`](https://github.com/CanadaApollo6/M3TiS/commit/ad02b59d8ba368710205a4e9dcc7c3dc9a04162c)
@@ -39,17 +82,14 @@ with **PR #2 alone**, both configured for 256K.
 | 128K | 224.46 | 308.78 | +38.57% |
 | 240K | 167.82 | 270.28 | +61.05% |
 
-**With both changes**, at 368K input tokens in a 384K window, warm decode reached
+**With PRs #2 and #3**, at 368K input tokens in a 384K window, warm decode reached
 **245.10 tokens/s** versus **133.86** with the context extension alone (+82.45%
 paired). Unmodified upstream cannot run that window. A separate growth test
 reached 392,218 input tokens and restored the full prompt from RAM.
 
 These are synthetic coding prompts with full RAM prefix hits, not cold prefill
 times. Each row reports medians from three pairs with alternating order; the
-percentage is the median of the three paired changes. Tests used
-`CanadaApollo6/Qwen4-35B-A3B-M3TiS-v2` (EXL3) and
-`dari-ai/Qwen4-35B-A3B-DFlash2-Agent` with Q4 KV, the exact preset, low reasoning,
-temperature 0 and no LoRA, not the catalog bundle above.
+percentage is the median of the three paired changes.
 The linked PRs include the prompts and reproduction steps.
 
 Modified by bradaric under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for

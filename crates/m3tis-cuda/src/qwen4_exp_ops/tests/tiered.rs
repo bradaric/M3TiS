@@ -1,3 +1,4 @@
+// Modified by bradaric: compare expanded Q4 prefill with tiered attention through evictions.
 use super::*;
 use crate::tiered_kv::{ColdKvFormat, TieredKvConfig, TieredKvKernels, TieredKvLayer};
 

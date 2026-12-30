@@ -1,3 +1,4 @@
+// Modified by bradaric: keep the Q4 prefill workspace out of decode graphs.
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 

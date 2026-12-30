@@ -1,3 +1,4 @@
+// Modified by bradaric: run speculative parity checks without the Q4 prefill workspace.
 //! Greedy speculative decode with the MTP head (eager reference version).
 //!
 //! Each round verifies the pending token plus up to k MTP drafts as one multi-row trunk

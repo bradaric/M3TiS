@@ -1,4 +1,4 @@
-// Modified by bradaric: test streaming dispatch, graph replay and selection parity.
+// Modified by bradaric: test graph replay, tiled prefill scoring and streaming selection parity.
 use super::*;
 use crate::exl3::{Codebook, InputDType};
 use crate::exl3_dense::{Exl3DenseKernels, Exl3DenseScratch, Exl3Weight};

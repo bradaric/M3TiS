@@ -1,4 +1,4 @@
-// Modified by bradaric: allow up to 384K tokens on compatible Qwen4-35B-A3B checkpoints.
+// Modified by bradaric: allow opt-in 384K context and reuse expanded Q4 KV during prefill.
 use crate::dflash_gen::{is_dflash_dir, DFlashGenDrafter};
 use crate::engine::{
     ChatTemplateKind, EngineHealth, GenerateRequest, InferenceEngine, LoadOptions, ModelArch,

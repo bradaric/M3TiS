@@ -1,3 +1,4 @@
+// Modified by bradaric: keep isolated attention checks independent of the Q4 prefill workspace.
 mod attention_control;
 use super::{D, HD, Prompt, first_bit_difference, greedy, load_model, metrics, read, route_overlap};
 use crate::qwen4_exp::*;

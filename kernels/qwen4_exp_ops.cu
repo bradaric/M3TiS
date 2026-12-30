@@ -1,4 +1,4 @@
-// Modified by bradaric: score live Qwen4 blocks and stream exact radix selection.
+// Modified by bradaric: add live and tiled scoring, streaming radix selection and Q4 KV expansion.
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <mma.h>
