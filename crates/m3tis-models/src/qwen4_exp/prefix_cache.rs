@@ -1,3 +1,4 @@
+// Modified by bradaric: test prefix cache fingerprints across Qwen4 context sizes.
 //! Live, host-RAM, and persistent NVMe (`M3TISPFX` v2) prefix caching for `qwen4_exp`.
 //!
 //! Snapshots the full exact recurrent, PLE, n-gram, QSA FP16 KV, QSA index planes, and optional

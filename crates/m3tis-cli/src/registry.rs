@@ -1,3 +1,4 @@
+// Modified by bradaric: raise the Qwen4-35B-A3B catalog ceiling, not its default.
 //! Built-in model catalog, local discovery, and Hugging Face pull helper (`m3tis pull` / `m3tis models`).
 
 use std::env;

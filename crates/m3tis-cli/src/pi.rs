@@ -1,3 +1,4 @@
+// Modified by bradaric: test Pi's Qwen4 context ceiling and output limits.
 //! First-class Pi coding agent integration (`m3tis pi setup|launch|status`).
 //!
 //! Writes an idempotent `m3tis` custom provider entry into `~/.pi/agent/models.json`

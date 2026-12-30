@@ -1,3 +1,4 @@
+// Modified by bradaric: score live Qwen4 blocks and stream exact radix selection.
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <mma.h>

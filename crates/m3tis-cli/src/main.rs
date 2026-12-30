@@ -1,3 +1,4 @@
+// Modified by bradaric: validate explicit Qwen4 context sizes in the CLI.
 //! M3TiS CLI — clean-room Rust + CUDA/PTX 3-tier MoE inference engine.
 //!
 //! Subcommands:

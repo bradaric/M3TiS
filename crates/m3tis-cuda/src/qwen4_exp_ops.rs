@@ -1,3 +1,4 @@
+// Modified by bradaric: dispatch streaming radix selection during Qwen4 graph replay.
 use crate::tiered_kv::TieredKvF16View;
 use crate::{CuDevicePtr, CudaContext, CudaFunction, CudaModule, Result, Stream};
 use std::sync::Arc;

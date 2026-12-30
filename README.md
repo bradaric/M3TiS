@@ -1,5 +1,62 @@
 # M3TiS
 
+**Enhanced fork by [bradaric](https://github.com/bradaric).** This branch modifies
+[CanadaApollo6/M3TiS](https://github.com/CanadaApollo6/M3TiS) for long-context
+Qwen4 inference. Use `enhanced` for both changes below, or [main](https://github.com/bradaric/M3TiS/tree/main)
+for the unmodified upstream baseline.
+
+- **Faster sparse selection.** During CUDA graph replay, the indexer scores only live
+  blocks and selects the same top 512 blocks without repeatedly sorting chunks. It runs
+  automatically on supported graphs. [Implementation and tests (upstream PR #2)](https://github.com/CanadaApollo6/M3TiS/pull/2)
+- **Optional 384K context for Qwen4-35B-A3B.** Set `--max-ctx 393216` for the
+  combined prompt and output window. The catalog default is still 65,536. Above
+  256K, the checkpoint must declare enough positions. [Limits and memory use (upstream PR #3)](https://github.com/CanadaApollo6/M3TiS/pull/3)
+
+## Run the enhanced fork
+
+Check the [build requirements](#requirements) first. The example downloads the
+catalog's **Abliterated** checkpoint and its drafter, then serves on
+`http://127.0.0.1:8080`. Omit `--max-ctx 393216` to use the default window.
+
+```sh
+git clone --branch enhanced https://github.com/bradaric/M3TiS.git
+cd M3TiS
+cargo build --release --locked -p m3tis-cli
+./target/release/m3tis pull qwen4-35b-a3b --no-lora
+./target/release/m3tis serve qwen4-35b-a3b --no-lora --kv-tier q4 --max-ctx 393216
+```
+
+## Warm decode on one RTX 3090 (24 GiB)
+
+At 240K input tokens, streaming raised median throughput from **167.82 to 270.28 tokens/s**.
+To isolate the selector, these tests compare [upstream `ad02b59`](https://github.com/CanadaApollo6/M3TiS/commit/ad02b59d8ba368710205a4e9dcc7c3dc9a04162c)
+with **PR #2 alone**, both configured for 256K.
+
+| Input tokens | Upstream (tokens/s) | Streaming (tokens/s) | Paired change |
+| ---: | ---: | ---: | ---: |
+| 16K | 311.06 | 339.39 | +8.11% |
+| 64K | 270.51 | 330.46 | +21.89% |
+| 128K | 224.46 | 308.78 | +38.57% |
+| 240K | 167.82 | 270.28 | +61.05% |
+
+**With both changes**, at 368K input tokens in a 384K window, warm decode reached
+**245.10 tokens/s** versus **133.86** with the context extension alone (+82.45%
+paired). Unmodified upstream cannot run that window. A separate growth test
+reached 392,218 input tokens and restored the full prompt from RAM.
+
+These are synthetic coding prompts with full RAM prefix hits, not cold prefill
+times. Each row reports medians from three pairs with alternating order; the
+percentage is the median of the three paired changes. Tests used
+`CanadaApollo6/Qwen4-35B-A3B-M3TiS-v2` (EXL3) and
+`dari-ai/Qwen4-35B-A3B-DFlash2-Agent` with Q4 KV, the exact preset, low reasoning,
+temperature 0 and no LoRA, not the catalog bundle above.
+The linked PRs include the prompts and reproduction steps.
+
+Modified by bradaric under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for
+upstream attribution. The tables below report upstream's measurements.
+
+---
+
 **M3TiS** is a zero-dependency Rust, C++, and CUDA inference engine for large sparse Mixture-of-Experts and dense hybrid language models on single-GPU consumer workstations. It treats GPU VRAM, pinned host RAM, and NVMe storage (`O_DIRECT` via dual Linux `io_uring` rings) as one exclusive 3-tier memory hierarchy — running **27B to 594B** models on a single **NVIDIA RTX 3090 (24 GiB)** with 64 GiB DDR5 and one NVMe SSD.
 
 - **Zero third-party Rust crates** · 7 workspace crates · 28 CUDA/C++ files (`sm_86` + AVX2/F16C) · 15 ZeroLang-verified x86-64 leaves (`3,849` B in read-only `.text`) · 642 default tests (`compute-sanitizer` memcheck & racecheck clean)
